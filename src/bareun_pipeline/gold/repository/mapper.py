@@ -2,10 +2,11 @@
 Bareun Pipeline: Gold Repository Mapper (Production Schema Aligned)
 ====================================================================
 - CertRecord → `restaurants` 테이블 JSONB Payload 변환
-- `bulk_upsert_restaurants` RPC 함수 시그니처 준수
-- PII 마스킹 적용 (개인정보보호법 준수)
+- `bulk_upsert_restaurants` RPC (마이그레이션 009) 시그니처 준수
+- 컬럼 이름은 앱 스키마 기준: si / sigungu / emd / road_name / lot_num, certs = 쉼표 문자열
+  (스펙: bareun-app/docs/superpowers/specs/2026-12-01-schema-alignment-design.md §4.2)
+- 연락처: 가게 대표번호 평문, 휴대전화(01x)는 저장 안 함
 - is_active → operational_status 파생 계산
-- v5.3: _parse_date()가 ISO 형식 문자열 반환 (JSON 직렬화 호환)
 위치: src/bareun_pipeline/gold/repository/mapper.py
 """
 
@@ -14,7 +15,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
 
-from ...domain.dedup import hash_phone
+from ...domain.cert_names import canonical_certs, public_phone
 
 if TYPE_CHECKING:
     from ...domain.record import CertRecord
@@ -144,41 +145,33 @@ def to_db_row(record: CertRecord) -> dict[str, Any]:
     """
     CertRecord를 bulk_upsert_restaurants RPC Payload로 변환
 
-    실제 DB 스키마 (restaurants 테이블, v5.1)에 정확히 매핑합니다.
+    키 집합 = 마이그레이션 009 bulk_upsert_restaurants 의 jsonb_to_recordset 컬럼 목록.
     """
-    # 파생 계산 필드
-    closed_at = _parse_date(getattr(record, 'closed_at', None))
-    operational_status = _derive_operational_status(record)
-    business_hours = _extract_business_hours(record)
-    photos = _extract_photos(record)
-
     row = {
-        # ─── 기본 정보 ───
+        # ─── 기본 정보 (앱 스키마 컬럼명) ───
         'store_name': record.raw_name,
-        'province': record.province,
-        'municipality': record.municipality,
+        'si': record.province,
+        'sigungu': record.municipality,
         'emd': record.emd,
-        'address_road': record.road_name,
-        'address_lotnum': record.lot_num,
-        # ─── 메뉴 정보 ───
+        'road_name': record.road_name,
+        'lot_num': record.lot_num,
+        # ─── 메뉴 ───
         'main_menu': record.main_menu,
-        'main_menu_source': record.main_menu_source,
         'menus': _safe_menus(record.menus),
-        'menus_source': record.menus_source,
-        # ─── 품질 점수 (smallint 캐스팅) ───
+        # ─── 품질 점수 (smallint) ───
         'quality_score': int(record.quality_score or 0),
         # ─── 좌표 (geog는 DB 트리거가 자동 생성) ───
         'lat': record.lat,
         'lng': record.lng,
-        # ─── 연락처 (PII 마스킹 적용) ───
-        'phone': hash_phone(record.phone) if record.phone else None,
+        # ─── 연락처: 가게 대표번호만 (휴대전화 제외) ───
+        'phone': public_phone(record.phone),
         # ─── 업종 ───
         'biz_type': record.biz_type,
-        # ─── 인증 배지 (text[] 타입) ───
-        'certs': record.certs or [],
+        # ─── 인증 배지 (표준 이름 쉼표 문자열) ───
+        # 지정 취소된 레코드는 인증을 주장하지 않는다 (DB 는 certs 를 합집합으로 쌓음)
+        'certs': None if record.cancelled_at else canonical_certs(record.certs),
         # ─── 소스 및 식별자 ───
         'data_source': record.source,
-        'designated_at': _parse_date(record.designated_at),
         'dedup_key': record.dedup_key,
         # ─── 7차원 태그 배열 ───
         'cuisine_tags': record.cuisine_tags or [],
@@ -189,17 +182,20 @@ def to_db_row(record: CertRecord) -> dict[str, Any]:
         'allergen_tags': record.allergen_tags or [],
         'occasion_tags': record.occasion_tags or [],
         'avoid_tags': record.avoid_tags or [],
-        # ─── v5.1 신규 필드 ───
+        # ─── 운영·부가 정보 ───
         'hygiene_grade': getattr(record, 'hygiene_grade', None),
-        'closed_at': closed_at,
-        'operational_status': operational_status,
-        'business_hours': business_hours,
-        'photos': photos,
+        'operational_status': _derive_operational_status(record),
+        'business_hours': _extract_business_hours(record),
+        'photos': _extract_photos(record),
     }
 
     return row
 
 
 def to_db_rows(records: list[CertRecord]) -> list[dict[str, Any]]:
-    """배치 변환 (유효한 레코드만 필터링)"""
-    return [to_db_row(r) for r in records if r.is_valid() and r.dedup_key]
+    """배치 변환.
+
+    폐업·취소 레코드도 보낸다 (operational_status='permanently_closed' → DB가 is_closed 처리).
+    이름·주소·dedup_key 가 없는 레코드만 제외.
+    """
+    return [to_db_row(r) for r in records if r.dedup_key and r.raw_name and r.raw_address]

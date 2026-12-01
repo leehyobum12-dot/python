@@ -22,6 +22,7 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING, Any
 
+from ..domain.dedup import generate_dedup_key
 from ..observability.logging import get_logger
 from .export import GoldExporter
 from .repository import SupabaseLoader
@@ -41,6 +42,7 @@ def process_gold(
     load_to_db: bool = True,
     run_analyze: bool = True,
     filename_base: str | None = None,
+    loader: SupabaseLoader | None = None,
 ) -> dict[str, Any]:
     """
     Gold Layer 전체 파이프라인 실행
@@ -81,9 +83,26 @@ def process_gold(
 
     logger.info('gold_pipeline_start', count=len(records))
 
+    # ── Step 0: dedup_key 확정 (transform 과 load 가 같은 키를 쓰도록 원본에 기록) ──
+    for record in records:
+        if not record.dedup_key:
+            record.dedup_key = (
+                generate_dedup_key(
+                    raw_name=record.raw_name,
+                    raw_address=record.raw_address,
+                    phone=record.phone,
+                    detail_address=record.lot_num or record.road_name,
+                )
+                or None
+            )
+
     # ── Step 1: Transform ──
     transformer = GoldTransformer()
     gold_records = transformer.transform(records)
+
+    # load 는 CertRecord 전용(mapper.to_db_rows) → 검증을 통과한 원본 레코드를 넘긴다
+    valid_keys = {g.dedup_key for g in gold_records}
+    load_records = [r for r in records if r.dedup_key and r.dedup_key in valid_keys]
 
     transformed_count = len(gold_records)
     rejected_count = len(records) - transformed_count
@@ -144,8 +163,8 @@ def process_gold(
     loaded_count = 0
     if load_to_db:
         try:
-            loader = SupabaseLoader()
-            loaded_count = loader.load_batch(gold_records, run_analyze=run_analyze)
+            loader = loader or SupabaseLoader()
+            loaded_count = loader.load_batch(load_records, run_analyze=run_analyze)
             logger.info(
                 'gold_load_complete',
                 loaded=loaded_count,

@@ -20,10 +20,29 @@ import hashlib
 import os
 import re
 
+from ..settings import get_settings
+
+
+def _settings_salt() -> str:
+    """pydantic settings(.env)의 dedup_salt. 설정 로드 실패 시 빈 문자열."""
+    try:
+        return (getattr(get_settings(), 'dedup_salt', None) or '').strip()
+    except Exception:
+        return ''
+
 
 def _get_salt() -> str:
-    """환경변수에서 salt 로드 (기본 placeholder는 금지)"""
-    value = (os.environ.get('DEDUP_SALT') or os.environ.get('dedup_salt') or '').strip()  # noqa: SIM112
+    """salt 로드: 환경변수 → .env(settings) 순 (기본 placeholder는 금지)
+
+    .env 값은 pydantic settings 에만 로드되고 os.environ 에는 없으므로 settings 도 확인해야 한다.
+    그렇지 않으면 실행 폴더 경로 해시가 salt 가 되어 dedup_key 가 실행 위치마다 달라진다.
+    """
+    value = (
+        os.environ.get('DEDUP_SALT')
+        or os.environ.get('dedup_salt')  # noqa: SIM112 — 구 소문자 키 호환
+        or _settings_salt()
+        or ''
+    ).strip()
     if value == 'bareun_default_salt_change_me':
         raise ValueError('DEDUP_SALT 또는 dedup_salt는 기본 placeholder 값을 사용할 수 없습니다.')
     if not value:

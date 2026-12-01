@@ -24,9 +24,6 @@ from pathlib import Path
 import click
 
 from .domain.record import CertRecord
-from .gold.export import export_records
-from .gold.repository import load_to_supabase  # ✅ 경로 수정
-from .gold.transform import transform_records
 from .observability.logging import get_logger, setup_logging
 from .settings import get_settings
 from .silver.pipeline import process_silver  # ✅ SSOT 오케스트레이터
@@ -192,9 +189,15 @@ def silver_process(ctx: click.Context, province: str | None, skip_enrich: bool) 
 
 @cli.command()
 @click.option('--province', '-p', default=None, help='시도명 (없으면 전국)')
+@click.option(
+    '--load/--no-load', default=True, help='Supabase 적재 여부 (--no-load = 파일 export 만)'
+)
+@click.option('--skip-enrich', is_flag=True, help='외부 API 보강 생략 (지오코딩/메뉴/가게정보)')
 @click.pass_context
-def gold_export(ctx: click.Context, province: str | None) -> None:
-    """Gold Layer: 데이터 변환 및 내보내기 (SSOT 오케스트레이터 위임)"""
+def gold_export(ctx: click.Context, province: str | None, load: bool, skip_enrich: bool) -> None:
+    """Gold Layer: 변환 → 내보내기 → (선택) Supabase 적재 — process_gold 에 위임"""
+    from .gold.pipeline import process_gold
+
     settings = _get_settings_for_command(ctx)
     settings.ensure_secure_dedup_salt()
 
@@ -203,23 +206,15 @@ def gold_export(ctx: click.Context, province: str | None) -> None:
         click.echo('Gold 내보내기 대상이 없습니다. 먼저 Bronze 수집을 실행하세요.')
         return
 
-    # ✅ Silver 오케스트레이터 위임
-    processed, _ = process_silver(records)
+    processed, _ = process_silver(records, skip_enrich=skip_enrich)
 
-    # Gold 변환 및 내보내기
-    gold_records = transform_records(processed)
-    export_result = export_records(gold_records)
-
-    # ✅ 수정된 import 경로로 Supabase 적재
-    if settings.supabase_url and settings.supabase_service_role_key:
-        loaded_count = load_to_supabase(gold_records)
-        click.echo(
-            f'Gold export 완료: {len(gold_records)} records, '
-            f'export={export_result["count"]}, loaded={loaded_count}'
-        )
-        return
-
-    click.echo(f'Gold export 완료: {len(gold_records)} records, export={export_result["count"]}')
+    can_load = bool(settings.supabase_url and settings.supabase_service_role_key)
+    result = process_gold(processed, load_to_db=load and can_load)
+    click.echo(
+        f'Gold export 완료: transformed={result["transformed_count"]}, '
+        f'rejected={result["rejected_count"]}, loaded={result["loaded_count"]}, '
+        f'export={result["export_paths"]}'
+    )
 
 
 @cli.command()
