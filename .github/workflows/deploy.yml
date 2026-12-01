@@ -1,10 +1,11 @@
 name: Deploy SQL Migrations
 
+# ⚠️ 2026-12-01 비활성화: 자동 실행 트리거 제거 (수동 실행만 가능)
+# - 이 저장소의 infra/supabase/migrations/008 은 DROP TABLE 로 시작하는 Clean Slate 스크립트라
+#   자동 배포되면 운영 데이터가 삭제된다.
+# - 스키마 기준(SSOT)은 bareun-app/supabase/migrations/ 로 이동했다 (infra/README.md 참고).
 on:
-  push:
-    branches: [main]
-    paths:
-      - "src/sql/migrations/**"
+  workflow_dispatch:
 
 concurrency:
   group: deploy-migrations
