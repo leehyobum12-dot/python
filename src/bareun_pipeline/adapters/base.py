@@ -3,17 +3,17 @@ Bareun Pipeline: Adapter Base (Slim + Hard Timeout)
 =====================================================
 - HTTP 세션 관리, Circuit Breaker, BaseAdapter 추상 클래스
 - 🆕 Hard Timeout: ThreadPoolExecutor로 무한 대기 방지
+- ✅ collect()에 chng_dt 파라미터 추가 (Delta Sync 지원)
 - 주소 유틸리티는 domain/address.py로 이관됨 (대안 B 확정)
 """
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from datetime import datetime
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -33,9 +33,13 @@ from ..domain.address import (
     norm_name,
     parse_addr_tokens,
 )
-from ..domain.record import CertRecord
 from ..observability.logging import get_logger
 from ..settings import get_settings
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from ..domain.record import CertRecord
 
 logger = get_logger(__name__)
 T = TypeVar('T')
@@ -85,16 +89,15 @@ class CircuitBreaker:
         return self._is_open
 
     def call(self, func: Callable[..., T], *args: Any, **kwargs: Any) -> T:
-        if self._is_open:
-            if self._last_failure_time:
-                elapsed = (datetime.now() - self._last_failure_time).total_seconds()
-                if elapsed < self._recovery_timeout:
-                    raise CircuitOpenError(
-                        f'Circuit is open. Wait {self._recovery_timeout - elapsed:.0f}s'
-                    )
-                self._is_open = False
-                self._failure_count = 0
-                logger.info('circuit_breaker_half_open', elapsed=elapsed)
+        if self._is_open and self._last_failure_time:
+            elapsed = (datetime.now() - self._last_failure_time).total_seconds()
+            if elapsed < self._recovery_timeout:
+                raise CircuitOpenError(
+                    f'Circuit is open. Wait {self._recovery_timeout - elapsed:.0f}s'
+                )
+            self._is_open = False
+            self._failure_count = 0
+            logger.info('circuit_breaker_half_open', elapsed=elapsed)
 
         try:
             result = func(*args, **kwargs)
@@ -173,7 +176,7 @@ class BaseAdapter(ABC):
     source: str = ''
     cert_type: str = ''
     quota_provider: str | None = None
-    pii_fields: set[str] = set()
+    pii_fields: ClassVar[set[str]] = set()
 
     def __init__(self):
         self.settings = get_settings()
@@ -191,7 +194,20 @@ class BaseAdapter(ABC):
         self._executor = ThreadPoolExecutor(max_workers=10)
 
     @abstractmethod
-    def collect(self, province: str | None = None) -> list[CertRecord]:
+    def collect(
+        self,
+        province: str | None = None,
+        chng_dt: str | None = None,  # ✅ 추가: Delta Sync 지원 (기본값 None으로 하위 호환성 유지)
+    ) -> list[CertRecord]:
+        """수집 메서드 (서브클래스에서 오버라이드)
+
+        Args:
+            province: 시도명 필터
+            chng_dt: 변경일자 필터 (예: '20260827', Delta Sync용)
+
+        Returns:
+            수집된 CertRecord 리스트
+        """
         pass
 
     def check_quota(self) -> None:

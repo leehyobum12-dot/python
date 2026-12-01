@@ -20,11 +20,14 @@ Silver Layer: 메뉴 추출 (NER + LLM 하이브리드)
 from __future__ import annotations
 
 import asyncio
+from typing import TYPE_CHECKING
 
 from ..domain.menu import deduplicate_menus, is_valid_menu_name
-from ..domain.record import CertRecord
 from ..observability.logging import get_logger
 from ..settings import get_settings
+
+if TYPE_CHECKING:
+    from ..domain.record import CertRecord
 
 logger = get_logger(__name__)
 
@@ -144,8 +147,7 @@ class MenuExtractor:
         """
         self._ensure_initialized()
 
-        # main_menu가 없는 레코드만 처리
-        missing = [r for r in records if not r.main_menu]
+        missing = [r for r in records if not (r.main_menu and str(r.main_menu).strip())]
 
         if not missing:
             logger.info('menu_extract_skip_all_have_menu')
@@ -157,9 +159,33 @@ class MenuExtractor:
             total=len(records),
         )
 
-        # 현재는 placeholder (Phase 4에서 official_enricher 연동)
-        # 기존 enrich/official_enricher.py를 여기에서 호출하도록 수정 예정
+        for record in missing:
+            text_parts: list[str] = []
+            if isinstance(record.raw, dict):
+                for key in ('menu', 'menus', 'main_menu', 'raw_name', 'name', 'restaurant_name'):
+                    value = record.raw.get(key)
+                    if isinstance(value, str) and value.strip():
+                        text_parts.append(value)
+                    elif isinstance(value, list):
+                        text_parts.extend(str(item) for item in value if str(item).strip())
+            if record.raw_name:
+                text_parts.append(record.raw_name)
+            if record.main_menu:
+                text_parts.append(record.main_menu)
 
-        logger.info('menu_extract_complete', count=len(records))
+            text = ' '.join(
+                dict.fromkeys(part.strip() for part in text_parts if part and str(part).strip())
+            )
+            if not text:
+                continue
 
+            result = self.extract_from_text(text, record.raw_name)
+            menus = result.get('menus') or []
+            if not menus:
+                continue
+            record.main_menu = menus[0]
+            if len(menus) > 1:
+                record.menus = menus[1:]
+
+        logger.info('menu_extract_complete', count=len(missing))
         return records

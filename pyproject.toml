@@ -30,6 +30,8 @@ dependencies = [
     # HTTP 클라이언트
     "requests>=2.31.0",
     "httpx>=0.27.0",
+    # 외부 XML(공공데이터 API) 안전 파싱 — XXE·billion laughs 방지
+    "defusedxml>=0.7.1",
     
     # 데이터 처리
     "pandas>=2.2.0",
@@ -56,9 +58,6 @@ dependencies = [
     # CLI
     "click>=8.1.0",
     
-    # 워크플로우 오케스트레이션
-    "prefect>=3.0.0",
-    
     # 대용량 JSON 스트리밍
     "ijson>=3.2.0",
     
@@ -68,8 +67,8 @@ dependencies = [
     # 좌표계 변환 (EPSG -> WGS84, general_restaurant에서 사용)
     "pyproj>=3.6.0",
     
-    # NER 및 NLP (초기 스택 명시)
-    "spacy>=3.7.0",
+    # ✅ 제거됨: prefect (flows/ 백업으로 이동)
+    # ✅ 제거됨: spacy (실제 사용 안 함)
 ]
 
 [project.optional-dependencies]
@@ -80,6 +79,8 @@ dev = [
     "ruff>=0.4.0",
     "mypy>=1.10.0",
     "pyright>=1.1.0",
+    # ✅ Prefect는 dev 의존성으로 이동 (클라우드 확장 대비)
+    "prefect>=3.0.0",
 ]
 
 [project.scripts]
@@ -92,7 +93,6 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/bareun_pipeline"]
 
-# py.typed 파일 포함 (PEP 561)
 [tool.hatch.build.targets.wheel.force-include]
 "src/bareun_pipeline/py.typed" = "bareun_pipeline/py.typed"
 
@@ -102,44 +102,40 @@ packages = ["src/bareun_pipeline"]
 [tool.ruff]
 target-version = "py312"
 line-length = 100
-src = ["src", "tests", "flows", "scripts"]
+src = ["src", "tests", "scripts"]  # ✅ flows 제거 (백업 폴더는 린트 제외)
+# 백업 폴더 제외 (pre-commit 은 파일명을 직접 넘기므로 force-exclude 필요)
+extend-exclude = ["_flows_prefect_backup"]
+force-exclude = true
 
 [tool.ruff.lint]
 select = [
-    "E",    # pycodestyle errors
-    "W",    # pycodestyle warnings
-    "F",    # pyflakes
-    "I",    # isort
-    "N",    # pep8-naming
-    "UP",   # pyupgrade
-    "B",    # flake8-bugbear
-    "S",    # flake8-bandit (보안)
-    "A",    # flake8-builtins
-    "C4",   # flake8-comprehensions
-    "SIM",  # flake8-simplify
-    "TCH",  # flake8-type-checking
-    "RUF",  # Ruff-specific rules
-    "PL", "PERF",
+    "E", "W", "F", "I", "N", "UP", "B", "S", "A", "C4", "SIM", "TCH", "RUF", "PL", "PERF",
 ]
 ignore = [
-    "S101",    # assert 사용 허용 (테스트)
-    "S311",    # random 허용 (비보안)
-    "S303",    # hashlib 허용 (dedup 해시)
-    "PLR0913", # 인자 개수 제한 완화 (어댑터 패턴 특성)
-    "PLR0912", # 분기 개수 제한 완화 (매핑 로직)
-    "PERF401", # 리스트 내포 vs append (가독성 우선)
+    "S101", "S311", "S303", "PLR0913", "PLR0912", "PERF401",
+    # 2026-12-01 lint 정리: 아래 3개는 수정 시 대규모 리팩터링(동작 변경 위험)이 필요해 제외.
+    #   PLR2004 매직 넘버(HTTP 200, 좌표 경계, 임계값 등 71곳)
+    #   PLR0911/PLR0915 함수당 return·문장 수 (API 클라이언트 재시도 로직 등 12곳)
+    # 별도 작업으로 상수화·함수 분리 후 다시 켤 것.
+    "PLR2004", "PLR0911", "PLR0915",
 ]
 
-# 줄 길이는 포매터에 위임하되, 100자 초과만 경고
 [tool.ruff.lint.pycodestyle]
 max-line-length = 100
 
-# 특정 파일별 완화 (레거시 NLP 모듈)
 [tool.ruff.lint.per-file-ignores]
 "src/bareun_pipeline/preprocessing/*" = ["E501", "C901"]
 "src/bareun_pipeline/training/*" = ["E501"]
 "src/bareun_pipeline/nlp/*" = ["E501"]
 "tests/**" = ["S101", "S106", "PLR2004"]
+# 패키지 __init__ 의 지연 import(__getattr__) 패턴: TYPE_CHECKING 블록은 IDE/타입용, 런타임은 __getattr__ 가 로드
+"src/bareun_pipeline/gold/__init__.py" = ["TCH004"]
+"src/bareun_pipeline/silver/__init__.py" = ["TCH004"]
+"src/bareun_pipeline/nlp/llm/__init__.py" = ["TCH004"]
+"src/bareun_pipeline/nlp/ner/__init__.py" = ["TCH004"]
+# 직접 실행 스크립트: sys.path 보정 후 import (E402), 리포트 출력 문자열(E501)
+"src/scripts/*" = ["E402", "E501"]
+"src/bareun_pipeline/jobs/*" = ["E402"]
 
 [tool.ruff.format]
 quote-style = "single"
@@ -148,10 +144,10 @@ skip-magic-trailing-comma = false
 line-ending = "auto"
 
 # ═══════════════════════════════════════════════════════════
-# Pytest
+# Pytest ✅ 수정: testpaths를 실제 경로로 변경
 # ═══════════════════════════════════════════════════════════
 [tool.pytest.ini_options]
-testpaths = ["src/tests"]
+testpaths = ["tests"]  # ✅ "src/tests" → "tests"
 asyncio_mode = "auto"
 addopts = [
     "-v",

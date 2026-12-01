@@ -1,5 +1,6 @@
 """
 NLP: 로컬 LLM 검증기 (Ollama)
+src/bareun_pipeline/nlp/llm/verifier.py
 ================================
 - L1: Few-shot 프롬프트로 정확도 +10%
 - L3: RAG 컨텍스트(업종 힌트) 주입으로 환각 -50%
@@ -24,7 +25,7 @@ NLP: 로컬 LLM 검증기 (Ollama)
 from __future__ import annotations
 
 import json
-from typing import TypedDict
+from typing import ClassVar, TypedDict
 
 import httpx
 
@@ -89,7 +90,7 @@ class LLMVerifier:
 응답: ["없음"]"""
 
     # 업종별 메뉴 가이드 (RAG 컨텍스트)
-    BIZ_MENU_GUIDE = {
+    BIZ_MENU_GUIDE: ClassVar[dict[str, str]] = {
         '한식': '예시: 김치찌개, 된장찌개, 불고기, 갈비, 삼겹살, 비빔밥, 해장국, 국수',
         '일식': '예시: 초밥, 회, 라멘, 우동, 돈카츠, 덮밥, 사시미',
         '중식': '예시: 짜장면, 짬뽕, 탕수육, 볶음밥, 마라탕, 마라샹궈',
@@ -118,7 +119,7 @@ class LLMVerifier:
                 models = [m['name'] for m in response.json().get('models', [])]
                 return any(self.settings.ollama_model.split(':')[0] in m for m in models)
         except Exception:
-            pass
+            logger.debug('ollama_health_check_failed', exc_info=True)
         return False
 
     async def _call_ollama(self, prompt: str) -> list[str] | None:

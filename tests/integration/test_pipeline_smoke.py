@@ -30,12 +30,16 @@ class TestPipelineSmoke:
         assert result['total_records'] >= 0
 
     def test_silver_enricher_init(self):
-        """Silver 보강기 초기화"""
+        """Silver 보강기 초기화 (리팩토링 후: geocoder 속성 없음 확인)"""
         from bareun_pipeline.silver.enrich import SilverEnricher
 
         enricher = SilverEnricher()
-        assert hasattr(enricher, 'geocoder')
-        assert hasattr(enricher, 'store_verifier')
+
+        # ✅ God Object 해체 확인: geocoder는 더 이상 인스턴스 변수가 아님
+        assert not hasattr(enricher, 'geocoder'), 'geocoder는 enrich/geocode.py로 이관됨'
+
+        # ✅ 대신 _logger가 있어야 함
+        assert hasattr(enricher, '_logger')
 
     def test_gold_loader_init(self):
         """Gold 로더 초기화"""

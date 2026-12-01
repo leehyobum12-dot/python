@@ -1,5 +1,6 @@
 """
 NER 서브패키지
+src/bareun_pipeline/nlp/ner/__init__.py
 ===============
 Named Entity Recognition (개체명 인식) 모듈입니다.
 

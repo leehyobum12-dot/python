@@ -1,3 +1,4 @@
+# src/bareun_pipeline/silver/__init__.py
 """
 Silver Layer 패키지
 ====================
@@ -11,6 +12,7 @@ Lazy 노출 (무거운 모듈):
 - classify: Aho-Corasick 분류 (pyahocorasick C 확장)
 - enrich: 지오코딩 (httpx)
 - menu_extract: NER + LLM (torch, transformers)
+- pipeline: process_silver (전체 파이프라인 오케스트레이터)
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ if TYPE_CHECKING:
     from .classify import TaxonomyClassifier, classify_text, get_classifier
     from .enrich import SilverEnricher
     from .menu_extract import MenuExtractor
+    from .pipeline import process_silver
 
 
 # ─────────────── Lazy Loading (PEP 562) ───────────────
@@ -38,6 +41,7 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     'get_classifier': ('bareun_pipeline.silver.classify', 'get_classifier'),
     'SilverEnricher': ('bareun_pipeline.silver.enrich', 'SilverEnricher'),
     'MenuExtractor': ('bareun_pipeline.silver.menu_extract', 'MenuExtractor'),
+    'process_silver': ('bareun_pipeline.silver.pipeline', 'process_silver'),
 }
 
 
@@ -69,4 +73,5 @@ __all__ = [
     'get_classifier',
     'merge_records',
     'normalize_records',
+    'process_silver',
 ]

@@ -1,5 +1,6 @@
 """
 NLP: NER 파이프라인 통합 모듈
+src/bareun_pipeline/nlp/ner/pipeline.py
 ===============================
 - NER 추출 → 검증 → 실전 데이터 로깅
 - 신뢰도 기반 분기
@@ -22,6 +23,7 @@ NLP: NER 파이프라인 통합 모듈
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from datetime import datetime
@@ -182,7 +184,5 @@ class NERMenuPipeline:
 
     def __del__(self):
         """소멸자에서 버퍼 플러시"""
-        try:
+        with contextlib.suppress(Exception):
             self._flush_log_buffer()
-        except Exception:
-            pass

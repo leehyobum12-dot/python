@@ -123,6 +123,13 @@ def redact_pii(rows: list[dict[str, Any]], source: str) -> list[dict[str, Any]]:
     return result
 
 
+def hash_phone(phone: str) -> str:
+    """전화번호 해시 (보안 모듈 호환용 래퍼)."""
+    from .dedup import hash_phone as _hash_phone
+
+    return _hash_phone(phone)
+
+
 def hash_phone_for_storage(phone: str) -> str:
     """
     저장용 전화번호 해시 (검색 불가능, 통계용)
@@ -133,8 +140,6 @@ def hash_phone_for_storage(phone: str) -> str:
     Returns:
         salted SHA-256 해시 (16자리)
     """
-    from .dedup import hash_phone
-
     return hash_phone(phone)
 
 

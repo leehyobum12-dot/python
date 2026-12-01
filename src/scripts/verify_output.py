@@ -14,10 +14,11 @@ CSV 품질 검수 스크립트
 사용법:
     python scripts/verify_output.py data/gold/gold_20250101_120000.csv
 """
+
 from __future__ import annotations
 
-import sys
 import os
+import sys
 
 # 경로 설정
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -28,7 +29,6 @@ if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
 import pandas as pd
-import re
 
 
 def verify_csv(csv_path: str) -> None:
@@ -50,7 +50,9 @@ def verify_csv(csv_path: str) -> None:
     trash = df[df['main_menu'].fillna('').str.contains(trash_pattern, regex=True)]
     print(f'총 {len(trash)}건\n')
     for _, r in trash.head(20).iterrows():
-        print(f'  [{r.get("main_menu_source", "")}] {r.get("store_name", "")} → "{r.get("main_menu", "")}"')
+        print(
+            f'  [{r.get("main_menu_source", "")}] {r.get("store_name", "")} → "{r.get("main_menu", "")}"'
+        )
 
     # ─── 2. 길이 초과 메뉴 (15자 이상) ───
     print('\n' + '=' * 70)
@@ -60,7 +62,9 @@ def verify_csv(csv_path: str) -> None:
     print(f'총 {len(too_long)}건\n')
     for _, r in too_long.head(20).iterrows():
         menu = r.get('main_menu', '')
-        print(f'  [{r.get("main_menu_source", "")}] {r.get("store_name", "")} → "{menu}" ({len(menu)}자)')
+        print(
+            f'  [{r.get("main_menu_source", "")}] {r.get("store_name", "")} → "{menu}" ({len(menu)}자)'
+        )
 
     # ─── 3. 가게명 포함 메뉴 (상호명 오인) ───
     print('\n' + '=' * 70)
@@ -68,26 +72,37 @@ def verify_csv(csv_path: str) -> None:
     print('=' * 70)
     store_contaminated = df[
         df.apply(
-            lambda r: bool(r.get('main_menu')) and bool(r.get('store_name')) and
-            (str(r.get('store_name', ''))[:3] in str(r.get('main_menu', ''))),
-            axis=1
+            lambda r: bool(r.get('main_menu'))
+            and bool(r.get('store_name'))
+            and (str(r.get('store_name', ''))[:3] in str(r.get('main_menu', ''))),
+            axis=1,
         )
     ]
     print(f'총 {len(store_contaminated)}건\n')
     for _, r in store_contaminated.head(20).iterrows():
-        print(f'  [{r.get("main_menu_source", "")}] "{r.get("store_name", "")}" → "{r.get("main_menu", "")}"')
+        print(
+            f'  [{r.get("main_menu_source", "")}] "{r.get("store_name", "")}" → "{r.get("main_menu", "")}"'
+        )
 
     # ─── 4. 출처별 샘플 (품질 눈검증) ───
     print('\n' + '=' * 70)
     print('📋 출처별 샘플 (각 10건)')
     print('=' * 70)
-    for source in ['original', 'cross_source', 'naver_blog_ner', 'naver_blog_llm_verified', 'naver_blog_llm_filled']:
+    for source in [
+        'original',
+        'cross_source',
+        'naver_blog_ner',
+        'naver_blog_llm_verified',
+        'naver_blog_llm_filled',
+    ]:
         subset = df[df.get('main_menu_source', '') == source].head(10)
         if len(subset) > 0:
             print(f'\n[{source}] ({len(df[df.get("main_menu_source", "") == source])}건 중 10건)')
             for _, r in subset.iterrows():
-                menus = r.get('menus', '') if pd.notna(r.get('menus')) else ''
-                print(f'  {r.get("store_name", "")} | main="{r.get("main_menu", "")}" | sub="{menus}"')
+                menus = r.get('menus', '') if pd.notna(r.get('menus', '')) else ''  # type: ignore[arg-type]
+                print(
+                    f'  {r.get("store_name", "")} | main="{r.get("main_menu", "")}" | sub="{menus}"'
+                )
 
     # ─── 5. 품질 점수 분포 ───
     print('\n' + '=' * 70)

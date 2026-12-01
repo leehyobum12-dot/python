@@ -1,7 +1,8 @@
 {
+  "venvPath": ".",
+  "venv": ".venv",
   "include": [
     "src",
-    "flows",
     "tests",
     "scripts"
   ],
@@ -14,7 +15,8 @@
     "**/build",
     "**/dist",
     "**/data",
-    "**/*.egg-info"
+    "**/*.egg-info",
+    "**/_flows_prefect_backup"
   ],
   "extraPaths": [
     "./src"
@@ -52,15 +54,7 @@
       "extraPaths": ["./src"]
     },
     {
-      "root": "flows",
-      "extraPaths": ["./src"]
-    },
-    {
       "root": "tests",
-      "extraPaths": ["./src"]
-    },
-    {
-      "root": "scripts",
       "extraPaths": ["./src"]
     }
   ]

@@ -22,8 +22,17 @@ import re
 
 
 def _get_salt() -> str:
-    """환경변수에서 salt 로드"""
-    return os.environ.get('DEDUP_SALT', 'bareun_default_salt_change_me')
+    """환경변수에서 salt 로드 (기본 placeholder는 금지)"""
+    value = (os.environ.get('DEDUP_SALT') or os.environ.get('dedup_salt') or '').strip()  # noqa: SIM112
+    if value == 'bareun_default_salt_change_me':
+        raise ValueError('DEDUP_SALT 또는 dedup_salt는 기본 placeholder 값을 사용할 수 없습니다.')
+    if not value:
+        if os.environ.get('APP_ENV', '').lower() == 'production':
+            raise ValueError(
+                '프로덕션 환경에서는 DEDUP_SALT 또는 dedup_salt를 반드시 설정해야 합니다.'
+            )
+        return hashlib.sha256(os.getcwd().encode('utf-8')).hexdigest()[:32]
+    return value
 
 
 def normalize_name(name: str) -> str:
@@ -78,7 +87,7 @@ def hash_phone(phone: str) -> str:
 
     salt = _get_salt()
     hash_input = f'{salt}:{cleaned}'
-    return hashlib.sha256(hash_input.encode('utf-8')).hexdigest()[:16]
+    return hashlib.sha256(hash_input.encode('utf-8')).hexdigest()
 
 
 def generate_dedup_key(
@@ -115,16 +124,12 @@ def generate_dedup_key(
 
     # 상세 주소 해시 (기존 로직 보존)
     detail = str(detail_address or '')
-    detail_hash = hashlib.md5(detail.encode('utf-8')).hexdigest()[:8]
+    detail_hash = hashlib.md5(detail.encode('utf-8'), usedforsecurity=False).hexdigest()[:8]
 
     # 전화번호 해시 (보안 개선)
     phone_hash = hash_phone(phone) if phone else ''
 
-    if phone_hash:
-        # 전화번호가 있으면 phone_hash 사용
-        key_material = f'{name}|{addr}|{phone_hash}'
-    else:
-        # 전화번호가 없으면 detail_hash 사용
-        key_material = f'{name}|{addr}|{detail_hash}'
+    # 전화번호가 있으면 phone_hash, 없으면 detail_hash 사용
+    key_material = f'{name}|{addr}|{phone_hash or detail_hash}'
 
     return hashlib.sha256(key_material.encode('utf-8')).hexdigest()[:32]

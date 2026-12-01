@@ -5,34 +5,62 @@ Bareun Pipeline: Gold Repository Mapper (Production Schema Aligned)
 - `bulk_upsert_restaurants` RPC 함수 시그니처 준수
 - PII 마스킹 적용 (개인정보보호법 준수)
 - is_active → operational_status 파생 계산
-- closed_at str → date 변환
-- v5.1: operational_status 3-state enum 지원
-
+- v5.3: _parse_date()가 ISO 형식 문자열 반환 (JSON 직렬화 호환)
 위치: src/bareun_pipeline/gold/repository/mapper.py
 """
 
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from ...domain.privacy import hash_phone
-from ...domain.record import CertRecord
+from ...domain.dedup import hash_phone
+
+if TYPE_CHECKING:
+    from ...domain.record import CertRecord
 
 
-def _parse_date(date_str: str | None) -> date | None:
-    """문자열 날짜를 date 객체로 변환 (YYYYMMDD 또는 YYYY-MM-DD)"""
-    if not date_str or not isinstance(date_str, str):
+def _parse_date(date_val: str | date | datetime | None) -> str | None:
+    """문자열/날짜 객체를 ISO 형식 문자열로 변환 (JSON 직렬화 호환)
+
+    v5.3 변경:
+    - 반환 타입: date | None → str | None
+    - Supabase PostgREST가 ISO 문자열을 자동으로 date 타입으로 변환
+    - JSON 직렬화 문제 해결 (TypeError: Object of type date is not JSON serializable)
+
+    Args:
+        date_val: YYYYMMDD 문자열, YYYY-MM-DD 문자열,
+                  date 객체, datetime 객체, 또는 None
+
+    Returns:
+        ISO 형식 문자열 ('2026-08-28') 또는 None
+    """
+    if date_val is None:
         return None
+
+    # 이미 date 객체면 ISO 형식 문자열로 변환
+    if isinstance(date_val, date):
+        return date_val.isoformat()
+
+    # datetime이면 date 부분만 추출 후 ISO 형식
+    if isinstance(date_val, datetime):
+        return date_val.date().isoformat()
+
+    # 문자열이 아니면 변환 불가
+    if not isinstance(date_val, str):
+        return None
+
     try:
         # YYYYMMDD 형식 (공공데이터 API 표준)
-        if len(date_str) == 8 and date_str.isdigit():
-            return datetime.strptime(date_str, '%Y%m%d').date()
+        if len(date_val) == 8 and date_val.isdigit():
+            return datetime.strptime(date_val, '%Y%m%d').date().isoformat()
+
         # YYYY-MM-DD 형식 (수동 입력)
-        if len(date_str) == 10 and date_str[4] == '-':
-            return datetime.strptime(date_str, '%Y-%m-%d').date()
+        if len(date_val) == 10 and date_val[4] == '-':
+            return datetime.strptime(date_val, '%Y-%m-%d').date().isoformat()
     except (ValueError, IndexError):
         pass
+
     return None
 
 
@@ -42,14 +70,16 @@ def _derive_operational_status(record: CertRecord) -> str:
 
     Returns:
         'operational' | 'permanently_closed'
-        ※ 일시휴업(temporarily_closed)은 파이프라인에서 감지 불가.
-          사장님 신고 또는 관리자 수동 처리로만 설정됨.
+
+    ※ 일시휴업(temporarily_closed)은 파이프라인에서 감지 불가.
+      사장님 신고 또는 관리자 수동 처리로만 설정됨.
     """
     closed_at = getattr(record, 'closed_at', None)
     is_active = getattr(record, 'is_active', True)
 
     if closed_at or not is_active:
         return 'permanently_closed'
+
     return 'operational'
 
 
@@ -58,10 +88,10 @@ def _extract_business_hours(record: CertRecord) -> dict:
     business_hours 우선순위 추출
 
     우선순위:
-    1. record.business_hours 직접 속성
-    2. raw.external_info.business_hours
-    3. raw.tourist_business_hours (Tourist 병합 데이터)
-    4. {} (빈 딕셔너리)
+      1. record.business_hours 직접 속성
+      2. raw.external_info.business_hours
+      3. raw.tourist_business_hours (Tourist 병합 데이터)
+      4. {} (빈 딕셔너리)
     """
     direct = getattr(record, 'business_hours', None)
     if direct:
@@ -83,10 +113,10 @@ def _extract_photos(record: CertRecord) -> list:
     photos 우선순위 추출
 
     우선순위:
-    1. record.photos 직접 속성
-    2. raw.external_info.photos
-    3. raw.tourist_photos (Tourist 병합 데이터)
-    4. [] (빈 배열)
+      1. record.photos 직접 속성
+      2. raw.external_info.photos
+      3. raw.tourist_photos (Tourist 병합 데이터)
+      4. [] (빈 배열)
     """
     direct = getattr(record, 'photos', None)
     if direct:

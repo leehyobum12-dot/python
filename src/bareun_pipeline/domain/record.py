@@ -124,6 +124,15 @@ class CertRecord(BaseModel):
         description='가게 이름 품질 (valid/needs_verify)',
     )
 
+    # 🆕 변경 검증 필드 추가
+    name_changed: bool = Field(default=False, description='상호명 변경 감지 여부')
+    address_changed: bool = Field(default=False, description='주소 이전 감지 여부')
+    phone_changed: bool = Field(default=False, description='전화번호 변경 감지 여부')
+    last_verified_source: str | None = Field(
+        default=None, max_length=50, description='마지막 검증 소스'
+    )
+    last_verified_at: datetime | None = Field(default=None, description='마지막 검증 일시')
+
     quality_score: int = Field(default=0, ge=0, le=100, description='데이터 품질 점수 (0~100)')
     ghost_suspicion_score: int = Field(
         default=0, ge=0, le=100, description='유령가게 의심 점수 (0~100)'

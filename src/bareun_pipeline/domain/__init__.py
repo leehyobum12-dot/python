@@ -1,4 +1,5 @@
 """
+python/src/bareun_pipeline/domain/__init__.py
 Bareun Pipeline: Domain Package
 ================================
 비즈니스 규칙과 도메인 모델을 정의합니다.

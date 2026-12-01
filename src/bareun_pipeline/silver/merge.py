@@ -9,25 +9,31 @@ Silver Layer: 단일 병합 로직 (SSOT)
 - 메뉴/주소/좌표 우선순위 병합
 - avoid_tags / store_name_quality / quality_score 병합
 - TouristInfo 독립 배지 유지
+- 🆕 변경 검증 메커니즘 통합
+- 🆕 거리 기반 오탐지 방지 (500m 제한)
+- 🆕 오탐지 차단 사례 수집 및 반환 (품질 감사용)
 """
 
 from __future__ import annotations
 
 import re
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from difflib import SequenceMatcher
 from math import asin, cos, radians, sin, sqrt
-from typing import Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from ..domain.dedup import generate_dedup_key
-from ..domain.record import CertRecord
 from ..observability.logging import get_logger
 
-# 🆕 numpy 안정적 import
+if TYPE_CHECKING:
+    from ..domain.record import CertRecord
+
+# numpy 안정적 import
 try:
     import numpy
 
-    np: Any | None = numpy  # 타입 힌트로 Optional[Any] 지정
+    np: Any | None = numpy
     HAS_NUMPY = True
 except ImportError:
     np = None
@@ -41,12 +47,12 @@ if not HAS_NUMPY:
 
 def haversine(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
     """두 좌표 사이 거리 (미터)"""
-    R = 6371000
+    earth_radius_m = 6371000
     lat1, lng1, lat2, lng2 = map(radians, [lat1, lng1, lat2, lng2])
     dlat = lat2 - lat1
     dlng = lng2 - lng1
     a = sin(dlat / 2) ** 2 + cos(lat1) * cos(lat2) * sin(dlng / 2) ** 2
-    return R * 2 * asin(sqrt(a))
+    return earth_radius_m * 2 * asin(sqrt(a))
 
 
 class Merger:
@@ -55,11 +61,10 @@ class Merger:
 
     사용법:
         merger = Merger()
-        merged = merger.merge(records)
+        merged, filtered_cases = merger.merge(records)
     """
 
-    # 메뉴 출처 우선순위 (높을수록 우선)
-    MENU_SOURCE_PRIORITY: dict[str, int] = {
+    MENU_SOURCE_PRIORITY: ClassVar[dict[str, int]] = {
         'public_api': 4,
         'cross_source': 3,
         'llm_verified': 3,
@@ -73,19 +78,20 @@ class Merger:
         'original': 1,
     }
 
-    # store_name_quality 우선순위 (높을수록 우선)
-    QUALITY_PRIORITY: dict[str, int] = {
+    QUALITY_PRIORITY: ClassVar[dict[str, int]] = {
         'verified': 3,
         'valid': 2,
         'needs_verify': 1,
     }
 
+    # 🆕 거리 제한 상수 (조건 A/C용)
+    NAME_ADDR_MAX_DISTANCE_M: int = 500
+    NAME_ONLY_MAX_DISTANCE_M: int = 500
+
+    # 🆕 오탐지 차단 사례 최대 수집 수
+    MAX_FILTERED_CASES: int = 50
+
     def __init__(self, matching_radius_m: int = 500):
-        """
-        Args:
-            matching_radius_m: 좌표 기반 매칭 반경 (미터)
-                              기본값 500m (좌표계 변환 오류 + 복합상가 포함)
-        """
         from .normalize import Normalizer
 
         self._normalizer = Normalizer()
@@ -112,16 +118,7 @@ class Merger:
         return SequenceMatcher(None, n1, n2).ratio()
 
     def _address_similarity(self, addr1: str, addr2: str) -> float:
-        """주소 유사도 계산 (0~1)
-
-        버그 수정: 한쪽이 다른 쪽에 포함되는 경우에도
-        길이 비율을 고려하여 과도한 점수 방지
-
-        예시:
-            "제주특별자치도 서귀포시" vs "제주특별자치도 서귀포시 하예하동로16번길 11-1"
-            → len_ratio = 10/23 = 0.43
-            → 점수 = 0.95 * 0.43 = 0.41 (과도한 점수 방지)
-        """
+        """주소 유사도 계산 (0~1)"""
         if not addr1 or not addr2:
             return 0.0
 
@@ -131,11 +128,9 @@ class Merger:
         if not a1 or not a2:
             return 0.0
 
-        # 🆕 길이 비율 체크 (한쪽이 2배 이상 길면 포함 관계여도 감점)
         len_ratio = min(len(a1), len(a2)) / max(len(a1), len(a2))
 
         if a1 in a2 or a2 in a1:
-            # 짧은 주소가 긴 주소의 일부일 때, 길이 비율만큼 감점
             return 0.95 * len_ratio
 
         return SequenceMatcher(None, a1, a2).ratio()
@@ -148,18 +143,41 @@ class Merger:
             return 0.0
         return 1.0 - (dist_m / self.matching_radius_m)
 
+    def _extract_branch_info(self, name: str) -> tuple[str, str]:
+        """브랜드명과 지점명 분리 (수정: 식당/전문점 오분류 방지)"""
+        normalized = self._normalize_name(name)
+        if not normalized:
+            return '', ''
+
+        # 지점 접미사 (명시적 지점만)
+        branch_suffixes = ['호점', '역점', '본점', '지점', '분점']
+
+        for suffix in branch_suffixes:
+            if normalized.endswith(suffix) and len(normalized) > len(suffix) + 2:
+                branch = normalized[: -len(suffix)]
+                # 브랜드는 지점명 앞부분 (최소 2글자)
+                brand = branch[: max(2, len(branch) - len(suffix))] if branch else ''
+                return brand, branch
+
+        return normalized, ''
+
+    def _is_branch_mismatch(self, name1: str, name2: str) -> bool:
+        """체인지점 불일치 확인 (수정: 양쪽 다 지점일 때만 비교)"""
+        brand1, branch1 = self._extract_branch_info(name1)
+        brand2, branch2 = self._extract_branch_info(name2)
+
+        # 양쪽 다 지점 정보가 없으면 mismatch 아님
+        if not branch1 or not branch2:
+            return False
+
+        # 양쪽 다 지점일 때만 브랜드 비교
+        if brand1 and brand2 and brand1 != brand2:
+            return True
+
+        return False
+
     def _merge_by_fuzzy_matching(self, records: list[CertRecord]) -> list[CertRecord]:
-        """
-        멀티 키 스코어 기반 매칭 (성능 최적화 버전)
-
-        최적화 전략:
-        1. numpy 벡터화: Primary 좌표 배열로 거리 계산 O(N) → O(1)
-        2. ThreadPoolExecutor: TouristInfo 50개 이상 시 병렬 처리
-        3. 사전 필터링: 이름+주소 유사도 30% 미만 스킵
-        4. 500m 이내 후보만 상세 비교
-
-        스코어 = 이름 유사도 × 0.5 + 주소 유사도 × 0.3 + 좌표 근접도 × 0.2
-        """
+        """멀티 키 스코어 기반 매칭 (TouristInfo → Primary)"""
         certified_sources = {'safe_restaurant', 'low_sodium', 'model_restaurant', 'food_safety'}
 
         tourist = [r for r in records if r.source == 'tourist_info']
@@ -174,12 +192,10 @@ class Merger:
             )
             return records
 
-        # 🆕 numpy가 있으면 벡터화로 거리 계산 최적화
         use_numpy = HAS_NUMPY and np is not None and len(primary) > 100
         use_parallel = len(tourist) > 50
 
         if use_numpy:
-            # Primary 좌표 배열 생성 (numpy)
             primary_coords = np.array(
                 [
                     [p.lat, p.lng] if p.has_coordinate() else [float('nan'), float('nan')]
@@ -201,13 +217,11 @@ class Merger:
         medium_confidence = 0
         still_unmatched = []
 
-        # 디버깅 통계
         filtered_by_low_similarity = 0
         filtered_by_low_score = 0
         sample_debug_logs = []
 
         def match_one_tourist(t: CertRecord):
-            """단일 TouristInfo 매칭 (벡터화 지원)"""
             if not t.has_coordinate():
                 return None, 0.0, 0.0, 0.0, float('inf')
 
@@ -217,44 +231,40 @@ class Merger:
             best_name_sim = 0.0
             best_addr_sim = 0.0
 
-            # 🆕 numpy 타입 체크 강화
             if use_numpy and np is not None and primary_coords is not None:
                 t_coord = np.array([t.lat, t.lng])
                 diffs = primary_coords - t_coord
 
-                # Haversine 근사 (위도 1도 ≈ 111km, 경도 1도 ≈ 111km * cos(lat))
                 lat_factor = 111000
                 lng_factor = 111000 * float(np.cos(np.radians(t.lat)))
                 distances = np.sqrt(
                     (diffs[:, 0] * lat_factor) ** 2 + (diffs[:, 1] * lng_factor) ** 2
                 )
 
-                # 500m 이내만 필터링
                 valid_mask = distances < self.matching_radius_m
                 if not np.any(valid_mask):
                     return None, 0.0, 0.0, 0.0, float('inf')
 
                 candidate_indices = np.where(valid_mask)[0]
             else:
-                # numpy 없으면 기존 방식
                 candidate_indices = range(len(primary))
                 distances = None
 
             for idx in candidate_indices:
                 p = primary[idx]
 
-                # 거리 계산 (numpy가 있으면 이미 계산됨)
                 if distances is not None:
                     dist = float(distances[idx])
                 elif p.has_coordinate():
-                    dist = haversine(t.lat, t.lng, p.lat, p.lng)
+                    dist = float('inf')
+                    if t.lat is not None and p.lat is not None:
+                        dist = haversine(t.lat, t.lng, p.lat, p.lng)
                 else:
                     dist = float('inf')
 
                 name_sim = self._name_similarity(t.raw_name, p.raw_name)
                 addr_sim = self._address_similarity(t.raw_address, p.raw_address)
 
-                # 사전 필터링
                 if name_sim < 0.3 and addr_sim < 0.3:
                     continue
 
@@ -270,7 +280,6 @@ class Merger:
 
             return best_match, best_score, best_name_sim, best_addr_sim, best_dist
 
-        # 🆕 병렬 처리 (TouristInfo가 50개 이상이면)
         if use_parallel:
             with ThreadPoolExecutor(max_workers=8) as executor:
                 results = list(executor.map(match_one_tourist, tourist))
@@ -302,7 +311,6 @@ class Merger:
                 still_unmatched.append(t)
                 filtered_by_low_score += 1
 
-                # 디버깅용 상위 5개 실패 케이스 보관
                 if len(sample_debug_logs) < 5:
                     sample_debug_logs.append(
                         {
@@ -321,7 +329,6 @@ class Merger:
                         }
                     )
 
-        # 상세 통계 로깅
         logger.info(
             'fuzzy_matching_summary',
             tourist_count=len(tourist),
@@ -334,7 +341,6 @@ class Merger:
             filtered_by_low_score=filtered_by_low_score,
         )
 
-        # 실패 케이스 상세 출력 (TOP 5)
         if sample_debug_logs:
             logger.info(
                 'fuzzy_matching_failed_samples',
@@ -343,10 +349,8 @@ class Merger:
 
         final = primary + general
 
-        # 🆕 매칭 실패한 TouristInfo도 독립 배지로 유지
         if still_unmatched:
             for t in still_unmatched:
-                # TouristInfo 자체를 Primary처럼 취급 (독립 배지)
                 if 'tourist_info' not in t.certs:
                     t.certs.append('tourist_info')
                 final.append(t)
@@ -358,20 +362,18 @@ class Merger:
 
         return final
 
-    def _merge_by_general_status(self, records: list[CertRecord]) -> list[CertRecord]:
-        """일반음식점 상태 정보 매칭 (이름 + 주소 기반)
+    def _merge_by_general_status(
+        self, records: list[CertRecord]
+    ) -> tuple[list[CertRecord], list[dict]]:
+        """일반음식점 상태 정보 매칭 (오탐지 방지 강화 + 거리 필터 + 사례 수집)
 
-        전략:
-        1. 지역별 인덱싱 (Spatial Hashing)으로 O(N²) → O(N×K) 최적화
-        2. 이름 유사도 80%+ 또는 (이름 60%+ AND 주소 70%+)
-        3. 상태 정보 (영업중/폐업/위생등급) 병합
-
-        Args:
-            records: 정규화된 레코드 목록
-
-        Returns:
-            상태 정보가 병합된 레코드 목록
+        🆕 개선 사항 (v3):
+        1. 조건 A/C 거리 필터 적용 시 사례 수집 (품질 감사용)
+        2. filtered_cases 최대 50건까지 수집
+        3. (merged_records, filtered_cases) 튜플 반환
         """
+        from ..domain.address import norm_name
+
         certified_sources = {
             'safe_restaurant',
             'low_sodium',
@@ -383,11 +385,13 @@ class Merger:
         primary = [r for r in records if r.source in certified_sources]
         general = [r for r in records if r.source == 'general_restaurant']
 
+        # 🆕 오탐지 차단 사례 수집용
+        filtered_cases: list[dict] = []
+
         if not general:
             logger.info('general_status_matching_skip_no_general')
-            return records
+            return records, filtered_cases
 
-        # 🆕 지역별 인덱싱 (O(1) 조회)
         general_index: dict[str, list[CertRecord]] = {}
         for g in general:
             key = f"{g.province or ''}|{g.municipality or ''}|{g.emd or ''}"
@@ -405,50 +409,203 @@ class Merger:
         matched_count = 0
         active_updated = 0
         hygiene_updated = 0
+        coord_matched = 0
+        phone_matched = 0
+        branch_mismatch_count = 0
+        distance_filtered_count = 0
 
         for p in primary:
             key = f"{p.province or ''}|{p.municipality or ''}|{p.emd or ''}"
             candidates = general_index.get(key, [])
 
+            p_norm = norm_name(p.raw_name)
+
             best_match = None
             best_score = 0.0
             best_name_sim = 0.0
             best_addr_sim = 0.0
+            best_dist = float('inf')
+            match_reason = ''
 
             for g in candidates:
+                g_norm = norm_name(g.raw_name)
+
+                # 포함 관계 검증
+                if (
+                    p_norm
+                    and g_norm
+                    and p_norm != g_norm
+                    and (p_norm in g_norm or g_norm in p_norm)
+                ):
+                    continue
+
+                # 체인지점 불일치 확인
+                if self._is_branch_mismatch(p.raw_name, g.raw_name):
+                    branch_mismatch_count += 1
+                    continue
+
+                # 거리 계산
+                dist = float('inf')
+                if (
+                    p.has_coordinate()
+                    and g.has_coordinate()
+                    and (
+                        p.lat is not None
+                        and p.lng is not None
+                        and g.lat is not None
+                        and g.lng is not None
+                    )
+                ):
+                    dist = haversine(p.lat, p.lng, g.lat, g.lng)
+
+                # 조건 D: 전화번호 완전 일치
+                if p.phone and g.phone:
+                    p_phone = re.sub(r'\D', '', p.phone)
+                    g_phone = re.sub(r'\D', '', g.phone)
+                    if p_phone == g_phone and len(p_phone) >= 9:
+                        best_match = g
+                        best_score = 1.0
+                        best_name_sim = 1.0
+                        best_addr_sim = 1.0
+                        best_dist = dist if dist != float('inf') else 0.0
+                        match_reason = 'phone_exact'
+                        phone_matched += 1
+                        break
+
                 name_sim = self._name_similarity(p.raw_name, g.raw_name)
                 addr_sim = self._address_similarity(p.raw_address, g.raw_address)
 
-                # 매칭 조건: 이름 80%+ 또는 (이름 60%+ AND 주소 70%+)
-                if name_sim >= 0.8 or (name_sim >= 0.6 and addr_sim >= 0.7):
-                    score = name_sim * 0.7 + addr_sim * 0.3
-                    if score > best_score:
-                        best_score = score
-                        best_match = g
-                        best_name_sim = name_sim
-                        best_addr_sim = addr_sim
+                matched = False
+                reason = ''
+                score = 0.0
+
+                # 🆕 조건 A 강화: 이름 0.75+ AND 주소 0.65+ AND 거리 500m 이내
+                if name_sim >= 0.75 and addr_sim >= 0.65:
+                    if dist <= self.NAME_ADDR_MAX_DISTANCE_M:
+                        matched = True
+                        reason = 'name_addr'
+                        score = name_sim * 0.6 + addr_sim * 0.4
+                    else:
+                        distance_filtered_count += 1
+                        # 🆕 오탐지 차단 사례 수집
+                        if len(filtered_cases) < self.MAX_FILTERED_CASES:
+                            filtered_cases.append(
+                                {
+                                    'primary_name': p.raw_name,
+                                    'primary_addr': (p.raw_address or '')[:60],
+                                    'general_name': g.raw_name,
+                                    'general_addr': (g.raw_address or '')[:60],
+                                    'distance_m': round(dist, 1),
+                                    'name_sim': round(name_sim, 3),
+                                    'addr_sim': round(addr_sim, 3),
+                                    'filter_type': 'name_addr',
+                                }
+                            )
+                        logger.debug(
+                            'distance_filtered_name_addr',
+                            primary=p.raw_name[:20],
+                            general=g.raw_name[:20],
+                            distance_m=round(dist, 1),
+                            name_sim=round(name_sim, 3),
+                            addr_sim=round(addr_sim, 3),
+                        )
+
+                # 조건 B: 이름 0.6+ AND 거리 150m 이내
+                elif name_sim >= 0.6 and dist <= 150:
+                    matched = True
+                    reason = 'name_coord'
+                    score = name_sim * 0.5 + (1.0 - dist / 150) * 0.5
+                    if matched:
+                        coord_matched += 1
+
+                # 🆕 조건 C 강화: 이름 0.9+ AND 거리 500m 이내
+                elif name_sim >= 0.9:
+                    if dist <= self.NAME_ONLY_MAX_DISTANCE_M:
+                        matched = True
+                        reason = 'name_only'
+                        score = name_sim
+                    else:
+                        distance_filtered_count += 1
+                        # 🆕 오탐지 차단 사례 수집
+                        if len(filtered_cases) < self.MAX_FILTERED_CASES:
+                            filtered_cases.append(
+                                {
+                                    'primary_name': p.raw_name,
+                                    'primary_addr': (p.raw_address or '')[:60],
+                                    'general_name': g.raw_name,
+                                    'general_addr': (g.raw_address or '')[:60],
+                                    'distance_m': round(dist, 1),
+                                    'name_sim': round(name_sim, 3),
+                                    'addr_sim': None,
+                                    'filter_type': 'name_only',
+                                }
+                            )
+                        logger.debug(
+                            'distance_filtered_name_only',
+                            primary=p.raw_name[:20],
+                            general=g.raw_name[:20],
+                            distance_m=round(dist, 1),
+                            name_sim=round(name_sim, 3),
+                        )
+
+                if matched and score > best_score:
+                    best_score = score
+                    best_match = g
+                    best_name_sim = name_sim
+                    best_addr_sim = addr_sim
+                    best_dist = dist
+                    match_reason = reason
 
             if best_match:
                 matched_count += 1
 
-                # 🆕 상태 정보 병합
-                if hasattr(best_match, 'is_active') and not best_match.is_active:
-                    if p.is_active:  # 이전에 활성이었다면
-                        p.is_active = False
-                        p.closed_at = best_match.closed_at
-                        active_updated += 1
+                changes = self._detect_changes(p, best_match)
+                if any(changes.values()):
+                    p.store_name_quality = 'needs_verify'
+                    p.name_changed = changes['name_changed']
+                    p.address_changed = changes['address_changed']
+                    p.phone_changed = changes['phone_changed']
+                    p.last_verified_source = best_match.source
+                    p.last_verified_at = datetime.now(UTC)
 
-                if hasattr(best_match, 'hygiene_grade') and best_match.hygiene_grade:
-                    if not p.hygiene_grade:  # 이전에 없었으면
-                        p.hygiene_grade = best_match.hygiene_grade
-                        hygiene_updated += 1
+                    logger.warning(
+                        'record_change_detected',
+                        dedup_key=p.dedup_key,
+                        changes=changes,
+                        existing_name=p.raw_name[:20],
+                        new_name=best_match.raw_name[:20],
+                    )
 
-                logger.debug(
+                if hasattr(best_match, 'is_active') and not best_match.is_active and p.is_active:
+                    p.is_active = False
+                    p.closed_at = best_match.closed_at
+                    active_updated += 1
+
+                if (
+                    hasattr(best_match, 'hygiene_grade')
+                    and best_match.hygiene_grade
+                    and not p.hygiene_grade
+                ):
+                    p.hygiene_grade = best_match.hygiene_grade
+                    grade_cert = f'hygiene_grade_{best_match.hygiene_grade}'
+                    if grade_cert not in p.certs:
+                        p.certs.append(grade_cert)
+                    hygiene_updated += 1
+
+                if not p.phone and best_match.phone:
+                    p.phone = best_match.phone
+
+                if not p.biz_type and best_match.biz_type:
+                    p.biz_type = best_match.biz_type
+
+                logger.info(
                     'general_status_matched',
-                    primary=p.raw_name,
-                    general=best_match.raw_name,
+                    primary=p.raw_name[:20],
+                    general=best_match.raw_name[:20],
+                    reason=match_reason,
                     name_sim=round(best_name_sim, 3),
                     addr_sim=round(best_addr_sim, 3),
+                    distance_m=round(best_dist, 1) if best_dist != float('inf') else None,
                     is_active=best_match.is_active,
                     hygiene_grade=best_match.hygiene_grade,
                 )
@@ -460,19 +617,53 @@ class Merger:
             matched=matched_count,
             active_updated=active_updated,
             hygiene_updated=hygiene_updated,
+            coord_matched=coord_matched,
+            phone_matched=phone_matched,
+            branch_mismatch=branch_mismatch_count,
+            distance_filtered=distance_filtered_count,
+            filtered_cases_collected=len(filtered_cases),  # 🆕
         )
 
-        return records
+        # 🆕 튜플 반환: (records, filtered_cases)
+        return records, filtered_cases
 
-    def merge(self, records: list[CertRecord]) -> list[CertRecord]:
-        """
-        레코드 병합 (dedup_key 기반 + 멀티 키 스코어 매칭)
+    def _detect_changes(self, existing: CertRecord, new: CertRecord) -> dict[str, bool]:
+        """두 레코드 간 변경 감지"""
+        from ..domain.address import norm_addr, norm_name
 
-        Args:
-            records: 정규화된 레코드 목록
+        changes: dict[str, bool] = {
+            'name_changed': False,
+            'address_changed': False,
+            'phone_changed': False,
+        }
+
+        if (
+            existing.raw_name
+            and new.raw_name
+            and norm_name(existing.raw_name) != norm_name(new.raw_name)
+        ):
+            changes['name_changed'] = True
+
+        if (
+            existing.raw_address
+            and new.raw_address
+            and norm_addr(existing.raw_address) != norm_addr(new.raw_address)
+        ):
+            changes['address_changed'] = True
+
+        if existing.phone and new.phone:
+            p1 = re.sub(r'\D', '', existing.phone)
+            p2 = re.sub(r'\D', '', new.phone)
+            if p1 != p2:
+                changes['phone_changed'] = True
+
+        return changes
+
+    def merge(self, records: list[CertRecord]) -> tuple[list[CertRecord], list[dict]]:
+        """병합 수행 + 오탐지 차단 사례 반환
 
         Returns:
-            병합된 레코드 목록
+            (merged_records, filtered_cases)
         """
         logger.info(
             'merge_start',
@@ -480,19 +671,13 @@ class Merger:
             matching_radius_m=self.matching_radius_m,
         )
 
-        # Phase 1: dedup_key 기반 병합
         merged = self._merge_by_dedup_key(records)
-
-        # Phase 2: 멀티 키 스코어 기반 매칭 (이름 + 주소 + 좌표)
         merged = self._merge_by_fuzzy_matching(merged)
+        merged, filtered_cases = self._merge_by_general_status(merged)
 
-        # 🆕 Phase 3: 일반음식점 상태 정보 병합 (폐업/위생등급)
-        merged = self._merge_by_general_status(merged)
-
-        return merged
+        return merged, filtered_cases
 
     def _merge_by_dedup_key(self, records: list[CertRecord]) -> list[CertRecord]:
-        """dedup_key 기반 병합"""
         merged: dict[str, CertRecord] = {}
 
         for record in records:
@@ -534,7 +719,6 @@ class Merger:
         return result
 
     def _merge_tourist_info(self, primary: CertRecord, tourist: CertRecord) -> None:
-        """TouristInfo 정보를 Primary 소스에 병합"""
         if tourist.main_menu and not primary.main_menu:
             primary.main_menu = tourist.main_menu
             primary.main_menu_source = 'tourist_info'
@@ -560,7 +744,6 @@ class Merger:
                 primary.raw['tourist_business_hours'] = tourist_ext['business_hours']
 
     def _preserve_own_coords(self, record: CertRecord) -> None:
-        """신규 레코드의 자체 좌표를 교차 검증용으로 raw에 보존"""
         if not record.has_coordinate():
             return
 
@@ -588,7 +771,20 @@ class Merger:
             record.raw['model_source'] = 'model_restaurant'
 
     def _merge_into(self, existing: CertRecord, new: CertRecord) -> None:
-        """기존 레코드에 새 레코드 병합"""
+        changes = self._detect_changes(existing, new)
+        if any(changes.values()):
+            existing.store_name_quality = 'needs_verify'
+            existing.name_changed = changes['name_changed']
+            existing.address_changed = changes['address_changed']
+            existing.phone_changed = changes['phone_changed']
+            existing.last_verified_source = new.source
+            existing.last_verified_at = datetime.now(UTC)
+
+            logger.warning(
+                'record_change_detected_in_merge',
+                dedup_key=existing.dedup_key,
+                changes=changes,
+            )
         if new.cert_type and new.cert_type not in existing.certs:
             existing.certs.append(new.cert_type)
 
@@ -636,7 +832,6 @@ class Merger:
         self._merge_store_name_quality(existing, new)
 
     def _merge_cross_validation_coords(self, existing: CertRecord, new: CertRecord) -> None:
-        """교차 검증용 좌표 보존"""
         if not new.has_coordinate():
             return
 
@@ -664,7 +859,6 @@ class Merger:
             existing.raw['model_source'] = 'model_restaurant'
 
     def _merge_quality_score(self, existing: CertRecord, new: CertRecord) -> None:
-        """quality_score 병합 (높은 값 유지)"""
         if new.quality_score is None:
             return
 
@@ -676,7 +870,6 @@ class Merger:
             existing.quality_score = new.quality_score
 
     def _merge_tags(self, existing: CertRecord, new: CertRecord) -> None:
-        """7차원 태그 배열 통합 (합집합 + 정렬)"""
         tag_fields = [
             'cuisine_tags',
             'nutrient_tags',
@@ -697,7 +890,6 @@ class Merger:
                 setattr(existing, field, merged_tags)
 
     def _merge_store_name_quality(self, existing: CertRecord, new: CertRecord) -> None:
-        """store_name_quality 병합 (우선순위 기반)"""
         if not new.store_name_quality:
             return
 
@@ -712,7 +904,6 @@ class Merger:
             existing.store_name_quality = new.store_name_quality
 
     def _merge_main_menu(self, existing: CertRecord, new: CertRecord) -> None:
-        """대표 메뉴 병합 (우선순위 기반)"""
         if not new.main_menu:
             return
 
@@ -733,7 +924,6 @@ class Merger:
                 existing.main_menu_source = new.main_menu_source
 
     def _is_better_name(self, new_name: str, existing_name: str) -> bool:
-        """더 나은 상호명인지 판단"""
         new_valid = self._normalizer.is_valid_name(new_name)
         existing_valid = self._normalizer.is_valid_name(existing_name)
 
@@ -744,7 +934,7 @@ class Merger:
         return False
 
 
-def merge_records(records: list[CertRecord]) -> list[CertRecord]:
-    """레코드 목록 병합 (편의 함수)"""
+def merge_records(records: list[CertRecord]) -> tuple[list[CertRecord], list[dict]]:
+    """편의 함수 (하위 호환)"""
     merger = Merger()
     return merger.merge(records)

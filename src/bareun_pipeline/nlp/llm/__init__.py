@@ -1,5 +1,6 @@
 """
 LLM 서브패키지
+src/bareun_pipeline/nlp/llm/__init__.py
 ===============
 Large Language Model 검증기 모듈입니다.
 

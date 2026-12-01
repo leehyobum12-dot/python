@@ -1,4 +1,5 @@
 """
+src/bareun_pipeline/adapters/low_sodium.py
 식약처 나트륨 줄이기 실천음식점 어댑터
 ========================================
 - 공공데이터포털 REST API (JSON)
@@ -18,6 +19,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import ClassVar
 from urllib.parse import unquote
 
 from ..domain.record import CertRecord
@@ -46,7 +48,7 @@ class LowSodiumAdapter(BaseAdapter):
     quota_provider = None  # 공공 API이므로 Quota 미적용
 
     # PII 필드 정의 (raw_archiver에서 마스킹용)
-    pii_fields = {
+    pii_fields: ClassVar[set[str]] = {
         'RPRS_NM',  # 대표자명
     }
 
@@ -178,8 +180,12 @@ class LowSodiumAdapter(BaseAdapter):
             )
             return [], 0, []
 
-    def collect(self, province: str | None = None) -> list[CertRecord]:
+    def collect(self, province: str | None = None, chng_dt: str | None = None) -> list[CertRecord]:
         """데이터 수집"""
+        if chng_dt:
+            logger.info('low_sodium_skip_delta_unsupported', chng_dt=chng_dt)
+            return []
+
         if not self.service_key:
             logger.warning('low_sodium_skip_no_api_key')
             return []
@@ -252,3 +258,31 @@ class LowSodiumAdapter(BaseAdapter):
         )
 
         return valid_records
+
+    @classmethod
+    def map_to_cert_records(cls, rows: list[dict], province: str | None = None) -> list[CertRecord]:
+        """Bronze 원본 데이터를 CertRecord로 변환 (리플레이용)"""
+        records = []
+        for item in rows:
+            if not isinstance(item, dict):
+                continue
+            use_yn = (item.get('RELAX_USE_YN') or '').strip()
+            cancel_dt = (item.get('RELAX_RSTRNT_CNCL_DT') or '').strip()
+
+            record = CertRecord(
+                source=cls.source,
+                cert_type=cls.cert_type,
+                raw_name=(item.get('RELAX_RSTRNT_NM') or '').strip(),
+                raw_address=(item.get('RELAX_ADD1') or '').strip(),
+                province=(item.get('RELAX_SI_NM') or '').strip(),
+                municipality=(item.get('RELAX_SIDO_NM') or '').strip(),
+                phone=(item.get('RELAX_RSTRNT_TEL') or '').strip(),
+                biz_type=(item.get('RELAX_GUBUN_DETAIL') or '').strip(),
+                designated_at=(item.get('RELAX_RSTRNT_REG_DT') or '').strip(),
+                cancelled_at=cancel_dt or None,
+                is_active=(use_yn == 'Y' and not cancel_dt),
+                raw=item,
+            )
+            if record.is_valid():
+                records.append(record)
+        return records

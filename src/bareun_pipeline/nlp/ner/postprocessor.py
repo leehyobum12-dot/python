@@ -1,4 +1,5 @@
 """
+src/bareun_pipeline/nlp/ner/postprocessor.py
 NLP: NER 후처리 모듈 (8단계 다층 검증)
 ========================================
 - 블랙리스트 + 화이트리스트 이중 검증

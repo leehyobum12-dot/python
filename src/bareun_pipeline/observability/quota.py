@@ -26,7 +26,7 @@ import json
 import os
 import threading
 from datetime import date
-from typing import Any, TypedDict
+from typing import Any, ClassVar, TypedDict
 
 from .logging import get_logger
 
@@ -63,13 +63,13 @@ class QuotaManager:
     _lock = threading.Lock()
 
     # 일일 한도 (SSOT)
-    DAILY_LIMITS: dict[str, int] = {
+    DAILY_LIMITS: ClassVar[dict[str, int]] = {
         'naver_geo': 2_000,
         'naver_blog': 8_000,
         'naver_cafe': 5_000,
         'naver_news': 3_000,
         'kakao_local': 20_000,
-        'tourist_info': 1_000,
+        'tourist_info': 100_000,
     }
 
     WARNING_THRESHOLD = 0.9

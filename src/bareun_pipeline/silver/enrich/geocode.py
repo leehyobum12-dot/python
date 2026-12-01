@@ -17,13 +17,16 @@ import json
 import os
 import threading
 from math import asin, cos, radians, sin, sqrt
+from typing import TYPE_CHECKING
 
 import httpx
 
 from ...adapters.geocode_client import GeocodeAdapter, GeocodeResult
-from ...domain.record import CertRecord
 from ...observability.logging import get_logger
 from ...settings import get_settings
+
+if TYPE_CHECKING:
+    from ...domain.record import CertRecord
 
 logger = get_logger(__name__)
 
@@ -104,11 +107,11 @@ MUNICIPALITY_EXCEPTIONS: dict[tuple[str, str], int] = {
 
 def haversine(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
     """두 좌표 사이 거리 (미터)"""
-    R = 6371000
+    earth_radius_m = 6371000
     lat1, lng1, lat2, lng2 = map(radians, [lat1, lng1, lat2, lng2])
     dlat, dlng = lat2 - lat1, lng2 - lng1
     a = sin(dlat / 2) ** 2 + cos(lat1) * cos(lat2) * sin(dlng / 2) ** 2
-    return R * 2 * asin(sqrt(a))
+    return earth_radius_m * 2 * asin(sqrt(a))
 
 
 def detect_coordinate_anomalies(
@@ -238,7 +241,7 @@ class GeocodeService:
         max_concurrency: int = 3,
         force: bool = False,
     ) -> list[CertRecord]:
-        """배치 지오코딩 (캐시 우선 + 어댑터 위임)"""
+        """배치 지오코딩 (캐시 히트/미스 분리 처리)"""
         targets = [r for r in records if force or not r.has_coordinate()]
         targets = [r for r in targets if r.raw_address and r.raw_address.strip()]
 
@@ -254,25 +257,29 @@ class GeocodeService:
 
         api_calls = 0
         cache_hits = 0
+        chunk_api_calls = 0
 
         async with httpx.AsyncClient(timeout=30) as client:
             sem = asyncio.Semaphore(max_concurrency)
 
             async def geocode_one(record: CertRecord) -> None:
-                nonlocal api_calls, cache_hits
+                nonlocal api_calls, cache_hits, chunk_api_calls
                 address = record.raw_address.strip()
 
+                # 캐시 확인 (히트 시 즉시 반환)
                 cached_dict = self.cache.get(address)
                 if cached_dict is not None and not force:
                     cache_hits += 1
                     self._apply_cached(record, cached_dict)
                     return
 
+                # 캐시 미스: 세마포어 진입
                 async with sem:
                     result: GeocodeResult | None = await self.adapter.geocode(address, client)
 
                     if result:
                         api_calls += 1
+                        chunk_api_calls += 1
                         hit_dict = {
                             'province': result.province,
                             'municipality': result.municipality,
@@ -287,12 +294,30 @@ class GeocodeService:
                     else:
                         self.cache.set(address, None)
 
-            chunk_size = 200
+                    await asyncio.sleep(0.5)
+
+            chunk_size = 30
             for i in range(0, len(targets), chunk_size):
                 chunk = targets[i : i + chunk_size]
+                chunk_api_calls = 0
+
                 await asyncio.gather(*[geocode_one(r) for r in chunk])
                 self.cache.save()
-                logger.info(
+
+                # 🆕 캐시 미스가 있는 청크에만 대기 (차등 적용)
+                if chunk_api_calls > 0:
+                    wait_time = 10 if chunk_api_calls > 15 else 5
+                    logger.info(
+                        'geocode_chunk_complete',
+                        processed=min(i + chunk_size, len(targets)),
+                        total=len(targets),
+                        api_calls_in_chunk=chunk_api_calls,
+                        waiting_seconds=wait_time,
+                    )
+                    await asyncio.sleep(wait_time)
+
+                # 🆕 progress 로그: DEBUG로 격하 (핵심 로그만 INFO 유지)
+                logger.debug(
                     'geocode_progress',
                     processed=min(i + chunk_size, len(targets)),
                     total=len(targets),

@@ -37,14 +37,14 @@ def convert_to_wgs84(x: float, y: float) -> tuple[float | None, float | None]:
         logger.warning('pyproj_not_installed_coordinate_skipped')
         return None, None
 
-    for epsg, name in EPSG_CANDIDATES:
+    for epsg, _name in EPSG_CANDIDATES:
         try:
             transformer = Transformer.from_crs(epsg, 'EPSG:4326', always_xy=True)
             lng, lat = transformer.transform(x, y)
             if KOREA_LAT_MIN <= lat <= KOREA_LAT_MAX and KOREA_LNG_MIN <= lng <= KOREA_LNG_MAX:
-                logger.debug('coordinate_converted', epsg=epsg, x=x, y=y, lat=lat, lng=lng)
+                # logger.debug('coordinate_converted', epsg=epsg, x=x, y=y, lat=lat, lng=lng)
                 return lat, lng
-        except Exception:
+        except Exception:  # noqa: S112 — 후보 좌표계를 순서대로 시도, 변환 실패는 정상 흐름
             continue
 
     logger.warning('coordinate_convert_failed', x=x, y=y)

@@ -49,7 +49,7 @@ logger = get_logger(__name__)
 # ─────────────── 라벨 정의 ───────────────
 LABEL_LIST = ['O', 'B-STORE', 'I-STORE', 'B-MENU', 'I-MENU']
 label2id = {label: i for i, label in enumerate(LABEL_LIST)}
-id2label = {i: label for i, label in enumerate(LABEL_LIST)}
+id2label = dict(enumerate(LABEL_LIST))
 
 # 모델 설정
 MODEL_NAME = 'klue/roberta-base'
@@ -120,10 +120,10 @@ def compute_metrics(eval_pred):
     for pred, label in zip(predictions, labels, strict=False):
         pred_seq = []
         label_seq = []
-        for p, l in zip(pred, label, strict=False):
-            if l != -100:
+        for p, lab in zip(pred, label, strict=False):
+            if lab != -100:
                 pred_seq.append(id2label[p])
-                label_seq.append(id2label[l])
+                label_seq.append(id2label[lab])
         true_predictions.append(pred_seq)
         true_labels.append(label_seq)
 
@@ -209,7 +209,7 @@ def train_ner_model(
         num_train_epochs=TRAINING_CONFIG['num_train_epochs'],
         learning_rate=TRAINING_CONFIG['learning_rate'],
         weight_decay=TRAINING_CONFIG['weight_decay'],
-        warmup_ratio=TRAINING_CONFIG['warmup_ratio'],
+        warmup_ratio=TRAINING_CONFIG['warmup_ratio'],  # pyright: ignore[reportCallIssue]
         eval_strategy='epoch',
         save_strategy='epoch',
         load_best_model_at_end=True,
@@ -217,7 +217,7 @@ def train_ner_model(
         greater_is_better=True,
         fp16=TRAINING_CONFIG['fp16'],
         logging_steps=100,
-        logging_dir=os.path.join(model_save_path, 'logs'),
+        logging_dir=os.path.join(model_save_path, 'logs'),  # pyright: ignore[reportCallIssue]
         report_to='none',
         dataloader_num_workers=0,
         seed=42,

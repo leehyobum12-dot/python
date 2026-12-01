@@ -108,20 +108,33 @@ python flows/menu_enrich_flow.py
 
 ## 폴더 구조
 
+논리적 구조를 다음처럼 정리합니다. 실질적인 Python 패키지 import는 기존 `src/bareun_pipeline`을 유지해 호환성을 보장합니다.
+
 ```
-src/bareun_pipeline/
-├── adapters/          # 원본 수집 (4개 공공데이터 API)
-├── bronze/            # 원본 보존 (NDJSON + Supabase)
-├── silver/            # 정제/병합/보강/분류
-├── gold/              # DB 매칭/출력/적재
-├── domain/            # 도메인 모델/비즈니스 규칙
-├── nlp/               # NER + LLM 메뉴 추출
-├── training/          # NER 모델 학습
-├── preprocessing/     # 음식 DB 전처리
-├── io/                # 입출력/체크포인트
-├── observability/     # 로깅/쿼터 관리
-└── cli.py             # CLI 엔트리포인트
+project/
+├── app/                  # 애플리케이션 책임 경계
+├── flows/                # 자동 실행/오케스트레이션
+├── tests/                # 검증 코드
+├── data/                 # Bronze/Silver/Gold 산출물
+│   ├── raw/
+│   ├── silver/
+│   ├── gold/
+│   ├── cache/
+│   ├── checkpoints/
+│   ├── rejects/
+│   └── models/
+├── infra/                # DB/배포/운영 자산
+│   └── supabase/
+├── docs/                 # 문서/운영 기록
+├── src/
+│   └── bareun_pipeline/  # 실제 런타임 패키지 (호환 유지)
+├── README.md
+├── pyproject.toml
+├── .github/
+└── supabase/
 ```
+
+> 현재 구조는 코드 호환성을 유지하면서도, 프로젝트의 책임을 명확히 분리하는 방식으로 정리한 버전입니다.
 
 ## 의존성
 

@@ -1,4 +1,5 @@
 """
+src/bareun_pipeline/adapters/safe_restaurant.py
 농식품부 안심식당 어댑터
 =========================
 - XML API 파싱
@@ -17,8 +18,10 @@
 
 from __future__ import annotations
 
-import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import ClassVar
+
+from defusedxml import ElementTree
 
 from ..domain.record import CertRecord
 from ..observability.logging import get_logger
@@ -46,7 +49,7 @@ class SafeRestaurantAdapter(BaseAdapter):
     quota_provider = None  # 공공 API이므로 Quota 미적용
 
     # PII 필드 정의 (raw_archiver에서 마스킹용)
-    pii_fields = {
+    pii_fields: ClassVar[set[str]] = {
         'RELAX_RSTRNT_REPRESENT',  # 대표자 실명
     }
 
@@ -96,7 +99,8 @@ class SafeRestaurantAdapter(BaseAdapter):
             return [], 0, []
 
         try:
-            root = ET.fromstring(response.content)
+            # 외부 XML 응답 → defusedxml 로 안전 파싱 (XXE·billion laughs 방지)
+            root = ElementTree.fromstring(response.content)
             rows = root.findall('.//row')
             total = int(root.findtext('totalCnt') or 0)
 
@@ -136,7 +140,7 @@ class SafeRestaurantAdapter(BaseAdapter):
 
             return page_records, total, page_raw_rows
 
-        except ET.ParseError as e:
+        except ElementTree.ParseError as e:
             logger.error(
                 'safe_restaurant_xml_parse_error',
                 start=start,
@@ -155,7 +159,7 @@ class SafeRestaurantAdapter(BaseAdapter):
             )
             return [], 0, []
 
-    def collect(self, province: str | None = None) -> list[CertRecord]:
+    def collect(self, province: str | None = None, chng_dt: str | None = None) -> list[CertRecord]:
         """
         데이터 수집
 
@@ -165,6 +169,11 @@ class SafeRestaurantAdapter(BaseAdapter):
         Returns:
             수집된 CertRecord 목록 (활성 상태만)
         """
+
+        if chng_dt:
+            logger.info('safe_restaurant_skip_delta_unsupported', chng_dt=chng_dt)
+            return []
+
         if not self.api_key:
             logger.warning('safe_restaurant_skip_no_api_key')
             return []
@@ -228,3 +237,31 @@ class SafeRestaurantAdapter(BaseAdapter):
         )
 
         return valid_records
+
+    @classmethod
+    def map_to_cert_records(cls, rows: list[dict], province: str | None = None) -> list[CertRecord]:
+        """Bronze 원본 데이터를 CertRecord로 변환 (리플레이용)"""
+        records = []
+        for item in rows:
+            if not isinstance(item, dict):
+                continue
+            use_yn = (item.get('RELAX_USE_YN') or '').strip()
+            cancel_dt = (item.get('RELAX_RSTRNT_CNCL_DT') or '').strip()
+
+            record = CertRecord(
+                source=cls.source,
+                cert_type=cls.cert_type,
+                raw_name=(item.get('RELAX_RSTRNT_NM') or '').strip(),
+                raw_address=(item.get('RELAX_ADD1') or '').strip(),
+                province=(item.get('RELAX_SI_NM') or '').strip(),
+                municipality=(item.get('RELAX_SIDO_NM') or '').strip(),
+                phone=(item.get('RELAX_RSTRNT_TEL') or '').strip(),
+                biz_type=(item.get('RELAX_GUBUN_DETAIL') or '').strip(),
+                designated_at=(item.get('RELAX_RSTRNT_REG_DT') or '').strip(),
+                cancelled_at=cancel_dt or None,
+                is_active=(use_yn == 'Y' and not cancel_dt),
+                raw=item,
+            )
+            if record.is_valid():
+                records.append(record)
+        return records

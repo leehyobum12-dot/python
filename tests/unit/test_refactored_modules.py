@@ -159,16 +159,28 @@ class TestGoldMapper:
     """Gold mapper 변환 로직 검증"""
 
     def test_parse_date_formats(self):
-        """날짜 파싱 (다양한 포맷)"""
+        """날짜 파싱 (다양한 포맷) - v5.3: ISO 문자열 반환"""
         from bareun_pipeline.gold.repository.mapper import _parse_date
 
-        # YYYYMMDD
-        assert _parse_date('20250115') == date(2025, 1, 15)
-        # YYYY-MM-DD
-        assert _parse_date('2025-01-15') == date(2025, 1, 15)
-        # 유효하지 않은 날짜
-        assert _parse_date('invalid') is None
-        assert _parse_date(None) is None
+        # YYYYMMDD 형식
+        result = _parse_date('20250115')
+        assert result == '2025-01-15'  # ✅ date(2025, 1, 15) → '2025-01-15'
+
+        # YYYY-MM-DD 형식
+        result = _parse_date('2025-01-15')
+        assert result == '2025-01-15'
+
+        # date 객체 입력
+        result = _parse_date(date(2025, 1, 15))
+        assert result == '2025-01-15'
+
+        # None 입력
+        result = _parse_date(None)
+        assert result is None
+
+        # 잘못된 형식
+        result = _parse_date('invalid')
+        assert result is None
 
     def test_operational_status_derivation(self):
         """운영상태 파생 계산"""
@@ -196,12 +208,21 @@ class TestGoldMapper:
         assert _derive_operational_status(closed_record) == 'permanently_closed'
 
     def test_pii_masking(self):
-        """PII 마스킹 (전화번호)"""
-        from bareun_pipeline.domain.privacy import hash_phone
+        """PII 마스킹 (전화번호) - SHA-256 전체 해시 (64자)"""
+        from bareun_pipeline.domain.dedup import hash_phone
 
-        hashed = hash_phone('010-1234-5678')
-        assert hashed != '010-1234-5678'
-        assert len(hashed) > 20  # SHA-256 해시 길이
+        phone = '010-1234-5678'
+        hashed = hash_phone(phone)
+
+        # ✅ SHA-256은 64자 hex 문자열
+        assert len(hashed) == 64
+        assert isinstance(hashed, str)
+
+        # 같은 입력은 같은 해시 (결정론적)
+        assert hash_phone(phone) == hashed
+
+        # 다른 입력은 다른 해시
+        assert hash_phone('010-9999-9999') != hashed
 
 
 # ═══════════════════════════════════════════════════════════

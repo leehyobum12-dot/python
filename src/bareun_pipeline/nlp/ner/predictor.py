@@ -1,4 +1,5 @@
 """
+src/bareun_pipeline/nlp/ner/predictor.py
 NLP: NER 모델 추론기 (KLUE-RoBERTa)
 =====================================
 - 학습된 모델로 실제 텍스트에서 엔티티 추출

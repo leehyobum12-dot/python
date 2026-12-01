@@ -30,9 +30,16 @@ class Settings(BaseSettings):
     )
 
     # ─── Supabase ───
-    supabase_url: str = Field(..., description='Supabase 프로젝트 URL (https://*.supabase.co)')
-    supabase_service_role_key: str = Field(
-        ..., description='Supabase Service Role Key (RLS 우회 — 로컬 파이프라인 전용)'
+    supabase_url: str | None = Field(
+        default=None,
+        description=(
+            'Supabase 프로젝트 URL (https://*.supabase.co) — '
+            '데이터 적재/조회가 필요한 명령에서 사용'
+        ),
+    )
+    supabase_service_role_key: str | None = Field(
+        default=None,
+        description='Supabase Service Role Key (RLS 우회 — 로컬 파이프라인 전용)',
     )
     supabase_anon_key: str | None = Field(
         default=None, description='Supabase Anon Key (프론트엔드용 — 선택)'
@@ -59,15 +66,15 @@ class Settings(BaseSettings):
     kakao_rest_api_key: str | None = Field(default=None, description='카카오 REST API 키')
 
     # ─── 보안 ───
-    dedup_salt: str = Field(
-        default='bareun_default_salt_change_me',
+    dedup_salt: str | None = Field(
+        default=None,
         description='dedup_key 생성용 salt (프로덕션에서는 반드시 랜덤 값으로 변경)',
     )
 
     # ─── 경로 ───
     data_dir: str = Field(
         default_factory=lambda: os.path.join(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'data'
+            os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'data'
         ),
         description='데이터 저장 루트 디렉토리',
     )
@@ -101,7 +108,7 @@ class Settings(BaseSettings):
     # ─── NER 모델 경로 ───
     ner_model_dir: str = Field(
         default_factory=lambda: os.path.join(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
             'data',
             'models',
             'ner_model_v3_klue',
@@ -160,7 +167,9 @@ class Settings(BaseSettings):
     # ─── 검증자 ───
     @field_validator('supabase_url')
     @classmethod
-    def validate_supabase_url(cls, v: str) -> str:
+    def validate_supabase_url(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
         if not v.startswith('https://'):
             raise ValueError('supabase_url은 https://로 시작해야 합니다.')
         if '.supabase.co' not in v:
@@ -176,12 +185,34 @@ class Settings(BaseSettings):
             raise ValueError(f'log_level은 {valid_levels} 중 하나여야 합니다.')
         return v_upper
 
+    @field_validator('dedup_salt', mode='before')
+    @classmethod
+    def validate_dedup_salt(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        value = str(v).strip()
+        if not value:
+            return None
+        if value == 'bareun_default_salt_change_me':
+            raise ValueError('DEDUP_SALT 또는 dedup_salt는 기본값을 사용할 수 없습니다.')
+        return value
+
     @field_validator('provinces')
     @classmethod
     def validate_provinces(cls, v: list[str]) -> list[str]:
         if not v:
             raise ValueError('provinces 목록이 비어 있을 수 없습니다.')
         return v
+
+    def get_secure_dedup_salt(self) -> str:
+        """데이터 처리용 salt를 강제적으로 확인해 반환한다."""
+        value = (self.dedup_salt or os.getenv('DEDUP_SALT') or '').strip()
+        if not value or value == 'bareun_default_salt_change_me':
+            raise ValueError(
+                'DEDUP_SALT 또는 dedup_salt는 반드시 설정되어야 하며, '
+                '기본 placeholder 값을 사용할 수 없습니다.'
+            )
+        return value
 
     # ─── 경로 속성 ───
     @property
@@ -224,6 +255,10 @@ class Settings(BaseSettings):
             self.models_dir,
         ]:
             os.makedirs(dir_path, exist_ok=True)
+
+    def ensure_secure_dedup_salt(self) -> None:
+        """민감 정보 해시에 기본값이 사용되지 않도록 명시적으로 검증"""
+        self.get_secure_dedup_salt()
 
 
 @lru_cache(maxsize=1)

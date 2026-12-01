@@ -227,10 +227,6 @@ class RawArchiver:
         """단일 Chunk INSERT (재시도 포함, supabase-py v2.x API)"""
         for attempt in range(1, self.MAX_RETRY_PER_CHUNK + 1):
             try:
-                # 🆕 supabase-py v2.x: insert() → upsert()로 교체
-                # - v2.x에서는 insert()에 on_conflict 파라미터가 존재하지 않음
-                # - upsert()는 UNIQUE 제약 기반 자동 Upsert 수행
-                # - on_conflict는 upsert()에서는 여전히 유효한 파라미터
                 upsert_builder = self.supabase.table('raw_certifications').upsert(
                     chunk,
                     on_conflict='source,source_key,batch_id',
@@ -239,7 +235,6 @@ class RawArchiver:
                 return True
 
             except (TimeoutException, ConnectError) as e:
-                # 네트워크 오류: 재시도
                 logger.warning(
                     'raw_cert_network_error',
                     source=source,
@@ -258,23 +253,49 @@ class RawArchiver:
                 return False
 
             except APIError as e:
-                # PostgREST 오류 (5xx, 4xx)
-                status = getattr(e, 'status_code', None) or getattr(e, 'code', None)
+                # ✅ PGRST303 등 문자열 상태 코드 방어
+                raw_status = getattr(e, 'status_code', None) or getattr(e, 'code', None)
+                status_int: int | None = None
+                if raw_status is not None:
+                    try:
+                        status_int = int(raw_status)
+                    except (ValueError, TypeError):
+                        status_int = None
+
                 logger.error(
                     'raw_cert_api_error',
                     source=source,
                     batch_id=batch_id,
-                    status=status,
+                    status=str(raw_status),
+                    status_int=status_int,
                     error=str(e),
+                    error_type=type(e).__name__,
                 )
+
+                # ✅ PGRST303: UNIQUE 제약 미존재 → on_conflict 없이 재시도
+                if raw_status and 'PGRST303' in str(raw_status):
+                    logger.warning(
+                        'raw_cert_pgrst303_retry_without_conflict',
+                        source=source,
+                        hint='UNIQUE(source,source_key,batch_id) 제약이 DB에 없을 수 있습니다. '
+                        'DDL을 확인하세요.',
+                    )
+                    try:
+                        self.supabase.table('raw_certifications').insert(chunk).execute()
+                        return True
+                    except Exception as fallback_err:
+                        logger.error(
+                            'raw_cert_fallback_insert_failed',
+                            error=str(fallback_err),
+                        )
+                        return False
+
                 # 5xx는 재시도, 4xx는 즉시 포기
-                if status and 500 <= int(status) < 600:
-                    if attempt < self.MAX_RETRY_PER_CHUNK:
-                        continue
+                if status_int and 500 <= status_int < 600 and attempt < self.MAX_RETRY_PER_CHUNK:
+                    continue
                 return False
 
             except Exception as e:
-                # 예상치 못한 예외 (데이터 구조 문제 등)
                 logger.error(
                     'raw_cert_unexpected_error',
                     source=source,
@@ -356,8 +377,8 @@ class RawArchiver:
         try:
             rows: list[dict[str, Any]] = []
             with gzip.open(latest_path, 'rt', encoding='utf-8') as f:
-                for line in f:
-                    line = line.strip()
+                for raw_line in f:
+                    line = raw_line.strip()
                     if line:
                         rows.append(json.loads(line))
 

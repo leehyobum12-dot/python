@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import time
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, ClassVar
 
 from ...bronze.tourist_content_tracker import TouristCheckpoint
 from ...domain.record import CertRecord
@@ -33,7 +33,7 @@ class TouristInfoAdapter(BaseAdapter):
     source = 'tourist_info'
     cert_type = 'tourist_info'
     quota_provider = 'tourist_info'
-    pii_fields: set[str] = set()
+    pii_fields: ClassVar[set[str]] = set()
 
     PAGE_SIZE = 100
     DETAIL_DELAY = 0.5
@@ -41,7 +41,7 @@ class TouristInfoAdapter(BaseAdapter):
     def __init__(
         self,
         fetch_details: bool = True,
-        max_detail_count: int = 100,
+        max_detail_count: int = 5_000,
         use_checkpoint: bool = True,
     ):
         super().__init__()
@@ -60,24 +60,25 @@ class TouristInfoAdapter(BaseAdapter):
         else:
             self.checkpoint = None
 
-    def collect(self, province: str | None = None) -> list[CertRecord]:
+    def collect(self, province: str | None = None, chng_dt: str | None = None) -> list[CertRecord]:
         """
         데이터 수집 (쿼터 사전 확인 + 체크포인트 리플레이 폴백)
         """
+        if chng_dt:
+            logger.info('tourist_info_skip_delta_unsupported', chng_dt=chng_dt)
+            return []
+
         if not self.settings.data_go_kr_key:
             logger.warning('tourist_info_skip_no_api_key')
             return []
 
         remaining = self._quota.get_remaining('tourist_info')
-        if remaining < 10:
-            logger.warning(
-                'tourist_info_quota_low_trying_replay',
-                remaining=remaining,
-            )
+        if remaining < 100:
+            logger.warning('tourist_info_quota_low_trying_replay', remaining=remaining)
             return self._replay_from_checkpoint(province)
 
-        lDongRegnCd = self.client.LDONG_REGN_CODE_MAP.get(province or '')
-        if not lDongRegnCd:
+        ldong_regn_cd = self.client.LDONG_REGN_CODE_MAP.get(province or '')
+        if not ldong_regn_cd:
             logger.warning('tourist_info_no_ldong_code', province=province)
             return []
 
@@ -85,7 +86,7 @@ class TouristInfoAdapter(BaseAdapter):
         logger.info(
             'tourist_info_collect_start',
             province=province,
-            lDongRegnCd=lDongRegnCd,
+            lDongRegnCd=ldong_regn_cd,
             existing_count=len(existing_ids),
             quota_remaining=remaining,
         )
@@ -97,7 +98,7 @@ class TouristInfoAdapter(BaseAdapter):
         try:
             while page <= 10:
                 items, total = self.client.fetch_list_page(
-                    lDongRegnCd,
+                    ldong_regn_cd,
                     page,
                     self.PAGE_SIZE,
                 )
@@ -343,3 +344,31 @@ class TouristInfoAdapter(BaseAdapter):
                 error_type=type(e).__name__,
             )
             return []
+
+    @classmethod
+    def map_to_cert_records(cls, rows: list[dict], province: str | None = None) -> list[CertRecord]:
+        """Bronze 원본 데이터를 CertRecord로 변환 (리플레이용)"""
+        records = []
+        for item in rows:
+            if not isinstance(item, dict):
+                continue
+            use_yn = (item.get('RELAX_USE_YN') or '').strip()
+            cancel_dt = (item.get('RELAX_RSTRNT_CNCL_DT') or '').strip()
+
+            record = CertRecord(
+                source=cls.source,
+                cert_type=cls.cert_type,
+                raw_name=(item.get('RELAX_RSTRNT_NM') or '').strip(),
+                raw_address=(item.get('RELAX_ADD1') or '').strip(),
+                province=(item.get('RELAX_SI_NM') or '').strip(),
+                municipality=(item.get('RELAX_SIDO_NM') or '').strip(),
+                phone=(item.get('RELAX_RSTRNT_TEL') or '').strip(),
+                biz_type=(item.get('RELAX_GUBUN_DETAIL') or '').strip(),
+                designated_at=(item.get('RELAX_RSTRNT_REG_DT') or '').strip(),
+                cancelled_at=cancel_dt or None,
+                is_active=(use_yn == 'Y' and not cancel_dt),
+                raw=item,
+            )
+            if record.is_valid():
+                records.append(record)
+        return records
